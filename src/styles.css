@@ -652,3 +652,16 @@ body { color: #1d2d46; background: #f7f9fc; }
   .available-profile-grid { grid-template-columns: 1fr; padding: 12px; }
   .available-directory-toolbar { padding: 12px 12px 0; }
 }
+
+.payment-bar-wrap { display: flex; flex-direction: column; gap: 4px; }
+.payment-bar-track { height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+.payment-bar-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
+.payment-bar-fill.state-pendiente { background: #94a3b8; }
+.payment-bar-fill.state-en_proceso { background: #f59e0b; }
+.payment-bar-fill.state-pagado { background: #0d9488; }
+.payment-bar-fill.state-liquidado { background: #16a34a; }
+.payment-bar-fill.cancelled { background: #dc2626; }
+.payment-bar-steps { display: flex; justify-content: space-between; font-size: 10px; }
+.payment-bar-steps .step-active { color: #0f172a; font-weight: 700; }
+.payment-bar-steps .step-muted { color: #94a3b8; }
+.payment-bar-label.cancelled { color: #dc2626; font-size: 11px; font-weight: 700; }

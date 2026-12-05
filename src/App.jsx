@@ -12,6 +12,7 @@ const NAV_ITEMS = [
   { id: "caregivers", label: "Cuidadores", icon: "heart" },
   { id: "elders", label: "Adultos mayores", icon: "elder" },
   { id: "verification", label: "Verificaciones", icon: "shield" },
+  { id: "payments", label: "Pagos", icon: "card" },
   { id: "availability", label: "Disponibles ahora", icon: "map" },
   { id: "payments", label: "Pagos y beneficios", icon: "wallet" },
 ];
@@ -124,6 +125,7 @@ function Icon({ name, size = 18 }) {
     bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></>,
     map: <><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z" /><path d="M9 3v15M15 6v15" /></>,
     wallet: <><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h13A2.5 2.5 0 0 1 21 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5Z" /><path d="M3 9h18" /><path d="M16 14h2" /></>,
+    card: <><rect x="2" y="5" width="20" height="14" rx="2" /><path d="M2 10h20M6 15h4" /></>,
     chevron: <path d="m9 18 6-6-6-6" />,
     arrow: <><path d="M7 17 17 7M7 7h10v10" /></>,
     clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
@@ -272,6 +274,11 @@ export default function App() {
   const [selected, setSelected] = useState(null);
   const [editing, setEditing] = useState(null);
   const [mobileNav, setMobileNav] = useState(false);
+  const [paymentsData, setPaymentsData] = useState({
+    totales: { total_cobrado: 0, comision_total: 0, por_liquidar: 0, en_proceso: 0 },
+    pagos: [],
+  });
+  const [paymentsLoading, setPaymentsLoading] = useState(false);
   const refreshAvailableRef = useRef(null);
 
   const users = data.users || [];
@@ -863,6 +870,38 @@ export default function App() {
             onReview={reviewVerification} onVerifyCaregiver={verifyCaregiverWithoutRequest}
             verificationUpdating={verificationUpdating} onSelect={openCaregiver}
           />}
+          {activePage === "payments" && (
+            <PaymentsPage
+              data={paymentsData}
+              loading={paymentsLoading}
+              onRefresh={async () => {
+                if (!session || session.mode !== "api") return;
+                setPaymentsLoading(true);
+                try {
+                  const res = await apiRequest("/pagos/admin/resumen", session.token);
+                  if (res) setPaymentsData(res);
+                } catch (e) {
+                  notify("error", e.message);
+                } finally {
+                  setPaymentsLoading(false);
+                }
+              }}
+              onChangeState={async (servicioId, estado_pago) => {
+                if (!session || session.mode !== "api") return;
+                try {
+                  await apiRequest(`/pagos/admin/${servicioId}/estado`, session.token, {
+                    method: "PUT",
+                    body: { estado_pago },
+                  });
+                  notify("success", `Pago #${servicioId} marcado como ${estado_pago}`);
+                  const res = await apiRequest("/pagos/admin/resumen", session.token);
+                  if (res) setPaymentsData(res);
+                } catch (e) {
+                  notify("error", e.message);
+                }
+              }}
+            />
+          )}
           {activePage === "availability" && <AvailabilityPage
             caregivers={availableCaregivers} query={query} setQuery={setQuery}
             demoMode={session.mode === "demo"} loading={mapLoading} refreshing={mapRefreshing}
@@ -1477,4 +1516,156 @@ function FormTextarea({ label, value, onChange }) {
 
 function FormSelect({ label, value, onChange, options, required = false }) {
   return <label className="form-control"><span>{label}</span><select value={value} onChange={(event) => onChange(event.target.value)} required={required}>{options.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select></label>;
+}
+
+const PAYMENT_STEPS = [
+  { key: "pendiente", label: "Pendiente" },
+  { key: "en_proceso", label: "En proceso" },
+  { key: "pagado", label: "Pagado" },
+  { key: "liquidado", label: "Liquidado" },
+];
+
+function PaymentProgressBar({ estado }) {
+  if (estado === "cancelado") {
+    return (
+      <div className="payment-bar-wrap">
+        <div className="payment-bar-track">
+          <div className="payment-bar-fill cancelled" style={{ width: "100%" }} />
+        </div>
+        <span className="payment-bar-label cancelled">Cancelado</span>
+      </div>
+    );
+  }
+  const idx = PAYMENT_STEPS.findIndex((s) => s.key === estado);
+  const stepIndex = idx === -1 ? 0 : idx;
+  const pct = Math.round(((stepIndex + 1) / PAYMENT_STEPS.length) * 100);
+  return (
+    <div className="payment-bar-wrap">
+      <div className="payment-bar-track">
+        <div className={payment-bar-fill state-} style={{ width: ${pct}% }} />
+      </div>
+      <div className="payment-bar-steps">
+        {PAYMENT_STEPS.map((s, i) => (
+          <span key={s.key} className={i <= stepIndex ? "step-active" : "step-muted"}>
+            {s.label}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function PaymentsPage({ data, loading, onRefresh, onChangeState }) {
+  const [filter, setFilter] = useState("todos");
+  useEffect(() => {
+    onRefresh();
+  }, []);
+
+  const pagos = (data?.pagos || []).filter((p) => (filter === "todos" ? true : p.estado_pago === filter));
+  const totales = data?.totales || { total_cobrado: 0, comision_total: 0, por_liquidar: 0, en_proceso: 0 };
+
+  return (
+    <section className="page-section">
+      <div className="section-head">
+        <div>
+          <h2>Monitor de Pagos y Comisiones (5%)</h2>
+          <p className="muted">Seguimiento en tiempo real del flujo de pago entre familiar, plataforma y cuidador.</p>
+        </div>
+        <button className="btn-secondary" onClick={onRefresh} disabled={loading}>
+          {loading ? "Actualizando..." : "Actualizar"}
+        </button>
+      </div>
+
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <span className="kpi-label">Total cobrado</span>
+          <strong className="kpi-value">${Number(totales.total_cobrado || 0).toFixed(2)} MXN</strong>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Comisión Qualify (5%)</span>
+          <strong className="kpi-value">${Number(totales.comision_total || 0).toFixed(2)} MXN</strong>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Por liquidar a cuidadores</span>
+          <strong className="kpi-value">${Number(totales.por_liquidar || 0).toFixed(2)} MXN</strong>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Pagos en proceso</span>
+          <strong className="kpi-value">{totales.en_proceso || 0}</strong>
+        </div>
+      </div>
+
+      <div className="filter-row" style={{ display: "flex", gap: 8, margin: "16px 0", flexWrap: "wrap" }}>
+        {["todos", "pendiente", "en_proceso", "pagado", "liquidado", "cancelado"].map((f) => (
+          <button
+            key={f}
+            className={filter === f ? "btn-primary" : "btn-secondary"}
+            onClick={() => setFilter(f)}
+          >
+            {f.replace("_", " ")}
+          </button>
+        ))}
+      </div>
+
+      <div className="table-card">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Servicio</th>
+              <th>Familiar / Paciente</th>
+              <th>Cuidador</th>
+              <th>Total</th>
+              <th>Comisión (5%)</th>
+              <th>Cuidador (95%)</th>
+              <th>Progreso del pago</th>
+              <th>Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pagos.length === 0 ? (
+              <tr>
+                <td colSpan={8} style={{ textAlign: "center", padding: 24 }}>
+                  No hay pagos registrados con este filtro.
+                </td>
+              </tr>
+            ) : (
+              pagos.map((p) => (
+                <tr key={p.servicio_id}>
+                  <td>#{p.servicio_id}</td>
+                  <td>
+                    <div>{p.familiar_nombre}</div>
+                    <small className="muted">Paciente: {p.abuelo_nombre}</small>
+                  </td>
+                  <td>
+                    <div>{p.cuidador_nombre}</div>
+                    <small className="muted">{p.cuidador_titulo}</small>
+                  </td>
+                  <td>${Number(p.total).toFixed(2)}</td>
+                  <td>${Number(p.monto_plataforma).toFixed(2)}</td>
+                  <td>${Number(p.monto_cuidador).toFixed(2)}</td>
+                  <td style={{ minWidth: 220 }}>
+                    <PaymentProgressBar estado={p.estado_pago} />
+                  </td>
+                  <td>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {p.estado_pago === "pagado" && (
+                        <button className="btn-primary" onClick={() => onChangeState(p.servicio_id, "liquidado")}>
+                          Liquidar
+                        </button>
+                      )}
+                      {p.estado_pago !== "cancelado" && p.estado_pago !== "liquidado" && (
+                        <button className="btn-secondary" onClick={() => onChangeState(p.servicio_id, "cancelado")}>
+                          Cancelar
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
 }
