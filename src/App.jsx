@@ -902,6 +902,24 @@ export default function App() {
               }}
             />
           )}
+          {activePage === "admins" && (
+            <AdminsPage
+              admins={users.filter((u) => u.rol === "admin")}
+              onCreateAdmin={async (payload) => {
+                if (!session || session.mode !== "api") {
+                  notify("warning", "Inicia sesión conectado al servidor para crear administradores.");
+                  return false;
+                }
+                const created = await apiRequest("/usuarios/admin", session.token, {
+                  method: "POST",
+                  body: payload,
+                });
+                setData((current) => ({ ...current, users: [created, ...(current.users || [])] }));
+                notify("success", `Administrador ${created.nombre} creado.`);
+                return true;
+              }}
+            />
+          )}
           {activePage === "availability" && <AvailabilityPage
             caregivers={availableCaregivers} query={query} setQuery={setQuery}
             demoMode={session.mode === "demo"} loading={mapLoading} refreshing={mapRefreshing}
@@ -1660,6 +1678,86 @@ function PaymentsPage({ data, loading, onRefresh, onChangeState }) {
                       )}
                     </div>
                   </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function AdminsPage({ admins, onCreateAdmin }) {
+  const [nombre, setNombre] = useState("");
+  const [correo, setCorreo] = useState("");
+  const [telefono, setTelefono] = useState("");
+  const [password, setPassword] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState("");
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setFormError("");
+    setSaving(true);
+    try {
+      const ok = await onCreateAdmin({ nombre, correo, telefono, password });
+      if (ok) {
+        setNombre("");
+        setCorreo("");
+        setTelefono("");
+        setPassword("");
+      }
+    } catch (err) {
+      setFormError(err.message || "No se pudo crear el administrador.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="page-section">
+      <div className="section-head">
+        <div>
+          <h2>Administradores</h2>
+          <p className="muted">Crea cuentas de administrador para que tu equipo pueda verificar cuidadores y monitorear pagos.</p>
+        </div>
+      </div>
+
+      <div className="table-card" style={{ padding: 20, marginBottom: 20 }}>
+        <h3 style={{ marginTop: 0 }}>Nuevo administrador</h3>
+        <form onSubmit={handleSubmit} style={{ display: "grid", gap: 12, gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))" }}>
+          <input required placeholder="Nombre completo" value={nombre} onChange={(e) => setNombre(e.target.value)} />
+          <input required type="email" placeholder="Correo electrónico" value={correo} onChange={(e) => setCorreo(e.target.value)} />
+          <input placeholder="Teléfono (opcional)" value={telefono} onChange={(e) => setTelefono(e.target.value)} />
+          <input required type="password" minLength={8} maxLength={72} placeholder="Contraseña (mín. 8)" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <button className="btn-primary" type="submit" disabled={saving}>
+            {saving ? "Creando..." : "Crear administrador"}
+          </button>
+        </form>
+        {formError && <p style={{ color: "#dc2626", marginTop: 10 }}>{formError}</p>}
+      </div>
+
+      <div className="table-card">
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Nombre</th>
+              <th>Correo</th>
+              <th>Teléfono</th>
+            </tr>
+          </thead>
+          <tbody>
+            {admins.length === 0 ? (
+              <tr><td colSpan={4} style={{ textAlign: "center", padding: 20 }}>No hay administradores cargados.</td></tr>
+            ) : (
+              admins.map((a) => (
+                <tr key={a.id}>
+                  <td>#{a.id}</td>
+                  <td>{a.nombre}</td>
+                  <td>{a.correo}</td>
+                  <td>{a.telefono || "—"}</td>
                 </tr>
               ))
             )}
