@@ -9,6 +9,8 @@ Panel web para administrar la comunidad Qualify. Permite consultar clientes, cui
 
 ## Instalación y ejecución
 
+
+
 Desde la carpeta del proyecto:
 
 ```bash
