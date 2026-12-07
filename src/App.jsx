@@ -14,7 +14,6 @@ const NAV_ITEMS = [
   { id: "verification", label: "Verificaciones", icon: "shield" },
   { id: "payments", label: "Pagos", icon: "card" },
   { id: "availability", label: "Disponibles ahora", icon: "map" },
-  { id: "payments", label: "Pagos y beneficios", icon: "wallet" },
 ];
 const STORAGE_KEY = "qualify-admin-demo-v1";
 const EMPTY_DATA = { users: [], caregivers: [], elders: [], verifications: [], services: null };
@@ -783,6 +782,7 @@ export default function App() {
       await apiRequest(`/pagos/admin/liquidar-cuidador/${caregiverId}`, session.token, { method: "POST" });
       const result = await apiRequest("/pagos/admin/resumen", session.token);
       setPaymentSummary(result && typeof result === "object" ? result : null);
+      if (result && typeof result === "object") setPaymentsData(result);
       notify("success", "Liquidación registrada.");
     } catch (error) {
       notify("error", `No se pudo liquidar: ${error.message}`);
@@ -900,6 +900,7 @@ export default function App() {
                   notify("error", e.message);
                 }
               }}
+              onLiquidarCuidador={liquidateCaregiverPayments}
             />
           )}
           {activePage === "admins" && (
@@ -924,17 +925,6 @@ export default function App() {
             caregivers={availableCaregivers} query={query} setQuery={setQuery}
             demoMode={session.mode === "demo"} loading={mapLoading} refreshing={mapRefreshing}
             error={mapError} socketConnected={socketConnected} onRefresh={refreshLiveCaregivers}
-          />}
-          {activePage === "payments" && <PaymentsPage
-            summary={paymentsView} caregivers={caregivers} caregiverOwner={caregiverOwner}
-            loading={paymentBusy} sessionMode={session.mode} onLiquidate={liquidateCaregiverPayments}
-            onRefresh={async () => {
-              if (session.mode !== "api") return notify("info", "En demo se muestra el cálculo local.");
-              setPaymentBusy(true);
-              try { const r = await apiRequest("/pagos/admin/resumen", session.token); setPaymentSummary(r && typeof r === "object" ? r : null); }
-              catch (e) { notify("error", `No se pudo actualizar pagos: ${e.message}`); }
-              finally { setPaymentBusy(false); }
-            }}
           />}
         </div>
         <footer className="footer">Qualify Admin <span>·</span> Gestión de comunidad <span className="footer-right">Hecho con cuidado <span>♥</span></span></footer>
@@ -1164,62 +1154,6 @@ function ElderDirectory({ elders, users, onSelect, onEdit, onDelete, onAdd }) {
         })}
       </tbody></table></div>
       {!elders.length && <EmptyState title="Aún no hay personas registradas" text="Cuando los clientes registren personas mayores, aparecerán aquí." />}
-    </section>
-  </>;
-}
-
-function PaymentsPage({ summary, caregivers, caregiverOwner, loading, sessionMode, onLiquidate, onRefresh }) {
-  const rows = Array.isArray(summary.caregivers) ? summary.caregivers : [];
-  const pagos = Array.isArray(summary.pagos) ? summary.pagos : [];
-  return <>
-    <PageHeader eyebrow="FINANZAS" title="Pagos y beneficios" description="Controla el acumulado de cuidadores, la comisión de la empresa y los cortes semanales." action={<button className="secondary-button refresh-map-button" onClick={onRefresh}><span className={loading ? "refresh-spin" : ""}><Icon name="refresh" size={15} /></span>{loading ? "Actualizando..." : "Actualizar"}</button>} />
-    <div className="stats-grid">
-      <StatCard label="Por pagar a cuidadores" value={formatMoney(summary.pendingAmount)} icon="clock" tone="yellow" meta={`Corte próximo: ${summary.nextPaymentDate ? dateLabel(summary.nextPaymentDate) : "martes"}`} onClick={() => {}} />
-      <StatCard label="Total liquidado" value={formatMoney(summary.liquidatedAmount)} icon="heart" tone="green" meta="Pagado/liquidado a cuidadores" onClick={() => {}} />
-      <StatCard label="Ganancia empresa" value={formatMoney(summary.companyCommission)} icon="wallet" tone="blue" meta={`Comisión ${summary.commissionRate || 5}% (${formatMoney(summary.companyCommission)})`} onClick={() => {}} />
-      <StatCard label="En proceso" value={formatMoney(summary.inProcessAmount ?? summary.pendingAmount)} icon="grid" tone="peach" meta={summary.source === "api" ? `Resumen API · ${summary.servicesCount ?? 0} servicios` : summary.source === "local" ? "Cálculo local (demo)" : "Sin datos de pagos"} onClick={() => {}} />
-    </div>
-    <section className="panel directory-panel">
-      <div className="table-toolbar"><div><h2>Beneficio por cuidador</h2><span>{rows.length ? `${rows.length} cuidadores` : "Detalle por cuidador"}</span></div></div>
-      <div className="table-scroll"><table><thead><tr><th>CUIDADOR</th><th>ACUMULADO POR COBRAR</th><th>TOTAL LIQUIDADO</th><th>COMISIÓN EMPRESA</th><th>SERVICIOS</th><th>PRÓXIMO PAGO</th><th></th></tr></thead><tbody>
-        {rows.map((row, index) => {
-          const caregiverId = row.cuidador_id ?? row.id;
-          const owner = caregiverOwner(caregiverId) || {};
-          const name = row.nombre || row.cuidador_nombre || owner.nombre || `Cuidador #${caregiverId ?? index + 1}`;
-          const pending = numericAmount(row.total_por_cobrar ?? row.acumulado_por_pagar ?? row.acumulado ?? row.pendiente ?? row.monto_por_cobrar) ?? 0;
-          const liquidated = numericAmount(row.total_liquidado ?? row.liquidado ?? row.monto_liquidado) ?? 0;
-          const commission = numericAmount(row.comision ?? row.comision_total ?? row.monto_plataforma ?? row.ganancia_empresa) ?? 0;
-          const nextDate = row.proximo_pago_fecha || summary.nextPaymentDate;
-          return <tr key={caregiverId ?? index}>
-            <td><div className="person-cell"><div className={`avatar avatar-tone-${index % 4}`}>{initials(name)}</div><div><strong>{name}</strong><small>{row.cuidador_correo || owner.correo || (caregiverId ? `ID #${caregiverId}` : "Cuidador")}</small></div></div></td>
-            <td>{formatMoney(pending)}</td>
-            <td>{formatMoney(liquidated)}</td>
-            <td>{formatMoney(commission)}</td>
-            <td>{row.servicios_por_liquidar ?? row.servicios ?? "—"}</td>
-            <td>{nextDate ? dateLabel(nextDate) : "Martes"}</td>
-            <td>{caregiverId && <button className="secondary-button" onClick={() => onLiquidate(caregiverId, name)} disabled={sessionMode !== "api"}>Liquidar</button>}</td>
-          </tr>;
-        })}
-      </tbody></table></div>
-      {!rows.length && <EmptyState title={loading ? "Cargando pagos" : "Sin detalle por cuidador"} text={sessionMode === "api" ? "La API no devolvió un listado por cuidador o aún no hay pagos para mostrar." : "En modo demo no hay endpoint de pagos; se muestran totales calculados localmente arriba."} />}
-    </section>
-    <section className="panel directory-panel" style={{ marginTop: 16 }}>
-      <div className="table-toolbar"><div><h2>Movimientos de pagos</h2><span>{pagos.length ? `${pagos.length} registros` : "Sin registros"}</span></div></div>
-      <div className="table-scroll"><table><thead><tr><th>SERVICIO</th><th>CUIDADOR</th><th>FAMILIAR</th><th>TOTAL</th><th>COMISIÓN</th><th>NETO CUIDADOR</th><th>ESTADO PAGO</th><th>FECHA</th></tr></thead><tbody>
-        {pagos.map((p) => (
-          <tr key={p.servicio_id || p.id}>
-            <td>#{p.servicio_id || p.id}</td>
-            <td>{p.cuidador_nombre || `#${p.cuidador_id || "—"}`}</td>
-            <td>{p.familiar_nombre || "—"}</td>
-            <td>{formatMoney(numericAmount(p.total) ?? 0)}</td>
-            <td>{formatMoney(numericAmount(p.monto_plataforma ?? p.comision) ?? 0)}</td>
-            <td>{formatMoney(numericAmount(p.monto_cuidador ?? (numericAmount(p.total) != null ? numericAmount(p.total) - (numericAmount(p.monto_plataforma ?? p.comision) ?? 0) : null)) ?? 0)}</td>
-            <td><span className={`status ${p.estado_pago === "liquidado" || p.estado_pago === "pagado" ? "status-approved" : "status-pending"}`}><i />{p.estado_pago || "—"}</span></td>
-            <td>{dateLabel(p.creado_en || p.pagado_en || p.fecha)}</td>
-          </tr>
-        ))}
-      </tbody></table></div>
-      {!pagos.length && <EmptyState title="Sin movimientos" text={sessionMode === "api" ? "No hay pagos registrados en la API." : "Conecta la API para ver movimientos reales."} />}
     </section>
   </>;
 }
