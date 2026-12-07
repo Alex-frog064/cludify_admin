@@ -1573,7 +1573,7 @@ function PaymentProgressBar({ estado }) {
   );
 }
 
-function PaymentsPage({ data, loading, onRefresh, onChangeState }) {
+function PaymentsPage({ data, loading, onRefresh, onChangeState, onLiquidarCuidador }) {
   const [filter, setFilter] = useState("todos");
   useEffect(() => {
     onRefresh();
@@ -1581,6 +1581,8 @@ function PaymentsPage({ data, loading, onRefresh, onChangeState }) {
 
   const pagos = (data?.pagos || []).filter((p) => (filter === "todos" ? true : p.estado_pago === filter));
   const totales = data?.totales || { total_cobrado: 0, comision_total: 0, por_liquidar: 0, en_proceso: 0 };
+  const acumuladoCuidadores = data?.acumulado_cuidadores || [];
+  const proximoPago = data?.proximo_pago_fecha || "próximo martes";
 
   return (
     <section className="page-section">
@@ -1611,6 +1613,58 @@ function PaymentsPage({ data, loading, onRefresh, onChangeState }) {
           <span className="kpi-label">Pagos en proceso</span>
           <strong className="kpi-value">{totales.en_proceso || 0}</strong>
         </div>
+      </div>
+
+      <div className="table-card" style={{ marginTop: 16, padding: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
+          <div>
+            <h3 style={{ margin: 0 }}>Dinero acumulado por cuidador</h3>
+            <p className="muted" style={{ margin: "4px 0 0" }}>
+              Los pagos acumulados de la semana se liquidan cada <strong>martes</strong> (próximo corte: {proximoPago}).
+            </p>
+          </div>
+        </div>
+        <table className="data-table">
+          <thead>
+            <tr>
+              <th>Cuidador</th>
+              <th>Servicios por liquidar</th>
+              <th>Acumulado por pagar</th>
+              <th>Total ya liquidado</th>
+              <th>Acción</th>
+            </tr>
+          </thead>
+          <tbody>
+            {acumuladoCuidadores.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="muted" style={{ textAlign: "center", padding: 16 }}>
+                  No hay cuidadores con pagos registrados todavía.
+                </td>
+              </tr>
+            ) : (
+              acumuladoCuidadores.map((c) => (
+                <tr key={c.cuidador_id}>
+                  <td>
+                    <strong>{c.cuidador_nombre}</strong>
+                    {c.cuidador_correo ? <div className="muted" style={{ fontSize: 12 }}>{c.cuidador_correo}</div> : null}
+                  </td>
+                  <td>{c.servicios_por_liquidar}</td>
+                  <td><strong>${Number(c.acumulado_por_pagar || 0).toFixed(2)} MXN</strong></td>
+                  <td>${Number(c.total_liquidado || 0).toFixed(2)} MXN</td>
+                  <td>
+                    <button
+                      className="btn-primary"
+                      disabled={!c.acumulado_por_pagar || c.acumulado_por_pagar <= 0}
+                      onClick={() => onLiquidarCuidador(c.cuidador_id, c.cuidador_nombre)}
+                    >
+                      Liquidar (Martes)
+                    </button>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
       </div>
 
       <div className="filter-row" style={{ display: "flex", gap: 8, margin: "16px 0", flexWrap: "wrap" }}>
