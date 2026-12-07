@@ -3,8 +3,9 @@ import L from "leaflet";
 import { io } from "socket.io-client";
 import "leaflet/dist/leaflet.css";
 
-const API_ORIGIN = import.meta.env.DEV ? undefined : "https://qualify-mo00.onrender.com";
-const API_URL = import.meta.env.DEV ? "/api" : `${API_ORIGIN}/api`;
+const DEFAULT_API_ORIGIN = "https://qualify-mo00.onrender.com";
+const API_ORIGIN = (import.meta.env.VITE_API_ORIGIN || (import.meta.env.DEV ? "" : DEFAULT_API_ORIGIN)).replace(/\/$/, "");
+const API_URL = import.meta.env.DEV ? "/api" : `${API_ORIGIN || DEFAULT_API_ORIGIN}/api`;
 const NAV_ITEMS = [
   { id: "overview", label: "Resumen", icon: "grid" },
   { id: "clients", label: "Clientes", icon: "users" },
@@ -12,8 +13,10 @@ const NAV_ITEMS = [
   { id: "elders", label: "Adultos mayores", icon: "elder" },
   { id: "verification", label: "Verificaciones", icon: "shield" },
   { id: "availability", label: "Disponibles ahora", icon: "map" },
+  { id: "payments", label: "Pagos y beneficios", icon: "wallet" },
 ];
 const STORAGE_KEY = "qualify-admin-demo-v1";
+const EMPTY_DATA = { users: [], caregivers: [], elders: [], verifications: [], services: null };
 
 const initialData = {
   users: [
@@ -37,7 +40,11 @@ const initialData = {
   ],
   verifications: [
     { id: 401, cuidador_id: 202, estado: "pendiente", documento_ine_url: "", selfie_url: "", cuidadores: null, usuarios: null },
-    { id: 402, cuidador_id: 203, estado: "pendiente", documento_ine_url: "", selfie_url: "", cuidadores: null, usuarios: null },
+  ],
+  services: [
+    { id: 501, cuidador_id: 201, total: 1800, comision: 180, estado: "completado", estado_pago: "pagado" },
+    { id: 502, cuidador_id: 202, total: 900, comision: 90, estado: "completado", estado_pago: "liquidado" },
+    { id: 503, cuidador_id: 201, total: 600, comision: 60, estado: "activo", estado_pago: "pendiente" },
   ],
   availableCaregivers: [
     {
@@ -116,6 +123,7 @@ function Icon({ name, size = 18 }) {
     search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></>,
     bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></>,
     map: <><path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Z" /><path d="M9 3v15M15 6v15" /></>,
+    wallet: <><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h13A2.5 2.5 0 0 1 21 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5Z" /><path d="M3 9h18" /><path d="M16 14h2" /></>,
     chevron: <path d="m9 18 6-6-6-6" />,
     arrow: <><path d="M7 17 17 7M7 7h10v10" /></>,
     clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
@@ -145,6 +153,79 @@ function dateLabel(value) {
   return Number.isNaN(date.getTime()) ? "Sin fecha" : date.toLocaleDateString("es-MX", { day: "numeric", month: "short", year: "numeric" });
 }
 
+function formatMoney(value) {
+  return new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" }).format(value);
+}
+
+function numericAmount(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount : null;
+}
+
+function netServiceAmount(service) {
+  const total = numericAmount(service.total);
+  return total === null ? null : total - (numericAmount(service.comision) ?? 0);
+}
+
+function summarizePayments(services, caregiverId) {
+  if (!Array.isArray(services)) return null;
+  const relevantServices = services.filter((service) =>
+    service.estado !== "cancelado"
+    && (caregiverId == null || String(service.cuidador_id) === String(caregiverId)),
+  );
+  const pendingServices = relevantServices.filter((service) => service.estado_pago === "pendiente");
+  const paidServices = relevantServices.filter((service) => ["pagado", "liquidado"].includes(service.estado_pago));
+  const sum = (items, getAmount) => items.reduce((total, item) => {
+    const amount = getAmount(item);
+    return amount === null ? total : total + Math.round(amount * 100);
+  }, 0) / 100;
+
+  return {
+    pendingCount: pendingServices.length,
+    pendingAmount: sum(pendingServices, netServiceAmount),
+    netEarned: sum(paidServices, netServiceAmount),
+    companyEarned: sum(paidServices, (service) => numericAmount(service.comision)),
+  };
+}
+
+function normalizeAdminPaymentSummary(summary, services) {
+  if (summary && typeof summary === "object") {
+    const totals = summary.totales || summary;
+    const caregivers = Array.isArray(summary.acumulado_cuidadores) ? summary.acumulado_cuidadores
+      : Array.isArray(summary.cuidadores) ? summary.cuidadores
+      : Array.isArray(summary.por_cuidador) ? summary.por_cuidador
+      : [];
+    const pagos = Array.isArray(summary.pagos) ? summary.pagos : [];
+    const sumPagos = (pick) => pagos.reduce((acc, p) => acc + Math.round((numericAmount(pick(p)) ?? 0) * 100), 0) / 100;
+    const pendingFromPagos = sumPagos((p) => (p.estado_pago === "pendiente" ? (p.monto_cuidador ?? (numericAmount(p.total) != null ? numericAmount(p.total) - (numericAmount(p.monto_plataforma) ?? numericAmount(p.comision) ?? 0) : null)) : 0));
+    const commissionFromPagos = sumPagos((p) => (p.monto_plataforma ?? p.comision));
+    return {
+      source: "api",
+      nextPaymentDate: summary.proximo_pago_fecha || summary.fecha_proximo_pago || summary.proximo_martes || null,
+      pendingAmount: numericAmount(totals.por_liquidar ?? totals.total_por_cobrar ?? totals.pendiente ?? totals.monto_pendiente ?? totals.en_proceso) ?? pendingFromPagos,
+      liquidatedAmount: numericAmount(totals.total_liquidado ?? totals.liquidado ?? totals.monto_liquidado ?? totals.total_cobrado) ?? 0,
+      companyCommission: numericAmount(totals.comision_total ?? totals.total_comisiones ?? totals.comisiones ?? totals.ganancia_empresa ?? totals.monto_plataforma) ?? commissionFromPagos,
+      inProcessAmount: numericAmount(totals.en_proceso) ?? pendingFromPagos,
+      commissionRate: numericAmount(summary.porcentaje_comision ?? totals.porcentaje_comision ?? 5) ?? 5,
+      caregivers,
+      servicesCount: pagos.length || (numericAmount(totals.total_servicios) ?? null),
+    };
+  }
+  const local = summarizePayments(services) || { pendingAmount: 0, netEarned: 0, pendingCount: 0, companyEarned: 0 };
+  return {
+    source: Array.isArray(services) ? "local" : "none",
+    nextPaymentDate: null,
+    pendingAmount: local.pendingAmount,
+    liquidatedAmount: local.netEarned,
+    companyCommission: local.companyEarned || 0,
+    inProcessAmount: local.pendingAmount,
+    commissionRate: 5,
+    caregivers: [],
+    servicesCount: Array.isArray(services) ? services.filter((s) => s.estado !== "cancelado").length : null,
+  };
+}
+
 function emptyUser(name = "", email = "") {
   return { id: null, nombre: name, correo: email, telefono: "", creado_en: null, rol: "admin" };
 }
@@ -153,7 +234,14 @@ export default function App() {
   const [session, setSession] = useState(() => {
     try { return JSON.parse(sessionStorage.getItem("qualify-admin-session") || "null"); } catch { return null; }
   });
-  const [data, setData] = useState(readDemoData);
+  const [data, setData] = useState(() => {
+    try {
+      const savedSession = JSON.parse(sessionStorage.getItem("qualify-admin-session") || "null");
+      return savedSession?.mode === "api" ? EMPTY_DATA : readDemoData();
+    } catch {
+      return readDemoData();
+    }
+  });
   const [availableCaregivers, setAvailableCaregivers] = useState(() => {
     try {
       const savedSession = JSON.parse(sessionStorage.getItem("qualify-admin-session") || "null");
@@ -177,6 +265,9 @@ export default function App() {
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
   const [availabilityUpdating, setAvailabilityUpdating] = useState(false);
+  const [verificationUpdating, setVerificationUpdating] = useState(false);
+  const [paymentSummary, setPaymentSummary] = useState(null);
+  const [paymentBusy, setPaymentBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(null);
   const [editing, setEditing] = useState(null);
@@ -196,35 +287,56 @@ export default function App() {
       return;
     }
     if (session.scope === "locations") {
-      setData({ users: [], caregivers: [], elders: [], verifications: [] });
+      setData(EMPTY_DATA);
       return;
     }
+    setData(EMPTY_DATA);
     let cancelled = false;
     const paths = [
-      ["users", "/usuarios"],
-      ["caregivers", "/cuidadores"],
-      ["elders", "/abuelos"],
-      ["verifications", "/verificacion/pendientes"],
+      ["users", "/usuarios", "usuarios"],
+      ["caregivers", "/cuidadores", "cuidadores"],
+      ["elders", "/abuelos", "adultos mayores"],
+      ["verifications", "/verificacion/pendientes", "verificaciones"],
+      ["services", "/servicios", "servicios y pagos"],
     ];
-    Promise.all(paths.map(async ([key, path]) => {
+    Promise.all(paths.map(async ([key, path, label]) => {
       try {
-        return [key, await apiRequest(path, session.token)];
+        return [key, label, await apiRequest(path, session.token)];
       } catch (error) {
-        return [key, error];
+        return [key, label, error];
       }
     })).then((results) => {
       if (cancelled) return;
       const loaded = {};
       const errors = [];
-      for (const [key, result] of results) {
-        if (result instanceof Error) errors.push(`${key}: ${result.message}`);
-        else loaded[key] = Array.isArray(result) ? result : [];
+      for (const [key, label, result] of results) {
+        if (result instanceof Error) errors.push(`${label}: ${result.message}`);
+        else if (Array.isArray(result)) loaded[key] = result;
+        else errors.push(`${label}: la API devolvió una respuesta con formato inesperado.`);
       }
       setData((current) => ({ ...current, ...loaded }));
       if (errors.length) setNotice({ type: "warning", text: `Algunos datos no están disponibles para este usuario: ${errors.join(" · ")}` });
     });
     return () => { cancelled = true; };
   }, [session]);
+
+  useEffect(() => {
+    if (!session || session.mode !== "api" || session.scope === "locations") {
+      setPaymentSummary(null);
+      setPaymentBusy(false);
+      return undefined;
+    }
+    if (activePage !== "payments" && activePage !== "overview" && activePage !== "caregivers") return undefined;
+
+    let cancelled = false;
+    setPaymentBusy(true);
+    apiRequest("/pagos/admin/resumen", session.token)
+      .then((result) => { if (!cancelled) setPaymentSummary(result && typeof result === "object" ? result : null); })
+      .catch((error) => { if (!cancelled) notify("warning", `No se pudo cargar el resumen de pagos: ${error.message}`); })
+      .finally(() => { if (!cancelled) setPaymentBusy(false); });
+
+    return () => { cancelled = true; };
+  }, [session, activePage]);
 
   useEffect(() => {
     if (!session || session.mode !== "api") {
@@ -235,7 +347,7 @@ export default function App() {
       setSocketConnected(false);
       return undefined;
     }
-    if (activePage !== "availability") {
+    if (activePage !== "availability" && activePage !== "caregivers") {
       setSocketConnected(false);
       setMapLoading(false);
       setMapRefreshing(false);
@@ -280,11 +392,14 @@ export default function App() {
     refresh();
     const refreshTimer = window.setInterval(refresh, 15_000);
     let socket;
-    if (!import.meta.env.DEV) {
-      socket = io(API_ORIGIN, { auth: { token: session.token } });
-      socket.on("connect", () => setSocketConnected(true));
-      socket.on("disconnect", () => setSocketConnected(false));
-      socket.on("connect_error", () => setSocketConnected(false));
+    if (session.token) {
+      socket = io(API_ORIGIN || undefined, {
+        auth: { token: session.token },
+        transports: ["websocket", "polling"],
+      });
+      socket.on("connect", () => { if (!cancelled) setSocketConnected(true); });
+      socket.on("disconnect", () => { if (!cancelled) setSocketConnected(false); });
+      socket.on("connect_error", () => { if (!cancelled) setSocketConnected(false); });
       socket.on("ubicacion_cuidador_libre", refresh);
     }
 
@@ -333,7 +448,7 @@ export default function App() {
       sessionStorage.setItem("qualify-admin-session", JSON.stringify(next));
       setSession(next);
       setActiveUser(result.usuario);
-      setData({ users: [], caregivers: [], elders: [], verifications: [] });
+      setData(EMPTY_DATA);
       setAvailableCaregivers([]);
       setMapLoading(true);
       setMapError("");
@@ -364,7 +479,7 @@ export default function App() {
     sessionStorage.setItem("qualify-admin-session", JSON.stringify(next));
     setSession(next);
     setActiveUser(user);
-    setData({ users: [], caregivers: [], elders: [], verifications: [] });
+    setData(EMPTY_DATA);
     setAvailableCaregivers([]);
     setMapLoading(true);
     setMapError("");
@@ -517,6 +632,7 @@ export default function App() {
         if (!updated.disponible) {
           setAvailableCaregivers((current) => current.filter((item) => String(item.cuidador_id) !== String(caregiver.id)));
         }
+        if (nextAvailability) refreshAvailableRef.current?.();
       }
       notify("success", nextAvailability
         ? `Disponibilidad activada. Para aparecer en el mapa, el cuidador debe reportar su GPS real en /api/cuidadores/${caregiver.id}/ubicacion y no tener un servicio activo.`
@@ -613,6 +729,59 @@ export default function App() {
     }
   }
 
+  async function verifyCaregiverWithoutRequest(caregiver) {
+    if (verificationUpdating) return;
+    const name = caregiverOwner(caregiver.id)?.nombre || "este cuidador";
+    if (!window.confirm(`¿Marcar como verificado a ${name} sin una solicitud pendiente?`)) return;
+    setVerificationUpdating(true);
+    try {
+      if (session.mode === "demo") {
+        const saved = persistDemo({
+          ...data,
+          caregivers: data.caregivers.map((profile) => String(profile.id) === String(caregiver.id)
+            ? { ...profile, verificado: true }
+            : profile),
+        });
+        if (!saved) return;
+      } else {
+        const updatedCaregiver = await apiRequest(`/cuidadores/${caregiver.id}`, session.token, {
+          method: "PUT",
+          body: { verificado: true },
+        });
+        if (String(updatedCaregiver?.id) !== String(caregiver.id) || updatedCaregiver.verificado !== true) {
+          throw new Error("La API no confirmó la verificación del perfil.");
+        }
+        setData((current) => ({
+          ...current,
+          caregivers: current.caregivers.map((profile) => String(profile.id) === String(caregiver.id)
+            ? { ...profile, ...updatedCaregiver }
+            : profile),
+        }));
+      }
+      notify("success", "Perfil marcado como verificado.");
+    } catch (error) {
+      notify("error", `No se pudo verificar el perfil: ${error.message}`);
+    } finally {
+      setVerificationUpdating(false);
+    }
+  }
+
+  async function liquidateCaregiverPayments(caregiverId, name) {
+    if (session.mode !== "api") {
+      notify("info", "La liquidación real solo está disponible con la API conectada.");
+      return;
+    }
+    if (!window.confirm(`¿Liquidar los servicios pagados de ${name || "este cuidador"}?`)) return;
+    try {
+      await apiRequest(`/pagos/admin/liquidar-cuidador/${caregiverId}`, session.token, { method: "POST" });
+      const result = await apiRequest("/pagos/admin/resumen", session.token);
+      setPaymentSummary(result && typeof result === "object" ? result : null);
+      notify("success", "Liquidación registrada.");
+    } catch (error) {
+      notify("error", `No se pudo liquidar: ${error.message}`);
+    }
+  }
+
   function refreshLiveCaregivers() {
     if (session.mode === "api") refreshAvailableRef.current?.();
     else notify("info", "Las ubicaciones del modo demo son de ejemplo.");
@@ -620,8 +789,12 @@ export default function App() {
 
   const filteredUsers = (list) => list.filter((user) => `${user.nombre} ${user.correo} ${user.telefono || ""}`.toLowerCase().includes(query.toLowerCase()));
   const openUser = (user) => setSelected({ kind: "user", record: user });
-  const openCaregiver = (caregiver) => setSelected({ kind: "caregiver", record: caregiver });
+  const openCaregiver = (caregiver) => {
+    setSelected({ kind: "caregiver", record: caregiver });
+    if (activePage === "caregivers") refreshAvailableRef.current?.();
+  };
   const openElder = (elder) => setSelected({ kind: "elder", record: elder });
+  const paymentsView = normalizeAdminPaymentSummary(paymentSummary, data.services);
 
   if (!session) return <Login onLogin={login} onTokenLogin={loginWithLocationToken} busy={busy} />;
 
@@ -664,7 +837,7 @@ export default function App() {
 
         <div className="page-content">
           {activePage === "overview" && <Overview
-            users={users} clients={clients} caregivers={caregivers} elders={elders} pending={pendingVerifications}
+            users={users} clients={clients} caregivers={caregivers} elders={elders} pending={pendingVerifications} services={data.services} paymentSummary={paymentsView}
             recent={activityUsers} caregiverOwner={caregiverOwner} onUserClick={openUser} onCaregiverClick={openCaregiver}
             onNavigate={setActivePage}
           />}
@@ -679,16 +852,32 @@ export default function App() {
               const owner = caregiverOwner(item.id);
               return `${owner?.nombre || ""} ${owner?.correo || ""} ${item.titulo || ""}`.toLowerCase().includes(query.toLowerCase());
             })}
+            services={data.services}
             caregiverOwner={caregiverOwner} query={query} setQuery={setQuery} onSelect={openCaregiver}
             onEdit={(item) => setEditing({ kind: "caregiver", record: item })} onDelete={(item) => deleteRecord("caregiver", item)}
             onToggleAvailability={toggleCaregiverAvailability} availabilityUpdating={availabilityUpdating}
           />}
           {activePage === "elders" && <ElderDirectory elders={elders} users={users} onSelect={openElder} onEdit={(item) => setEditing({ kind: "elder", record: item })} onDelete={(item) => deleteRecord("elder", item)} onAdd={() => setEditing({ kind: "elder", record: null })} />}
-          {activePage === "verification" && <VerificationPage items={data.verifications || []} caregiverOwner={caregiverOwner} caregivers={caregivers} onReview={reviewVerification} onSelect={openCaregiver} />}
+          {activePage === "verification" && <VerificationPage
+            items={data.verifications || []} caregiverOwner={caregiverOwner} caregivers={caregivers}
+            onReview={reviewVerification} onVerifyCaregiver={verifyCaregiverWithoutRequest}
+            verificationUpdating={verificationUpdating} onSelect={openCaregiver}
+          />}
           {activePage === "availability" && <AvailabilityPage
             caregivers={availableCaregivers} query={query} setQuery={setQuery}
             demoMode={session.mode === "demo"} loading={mapLoading} refreshing={mapRefreshing}
             error={mapError} socketConnected={socketConnected} onRefresh={refreshLiveCaregivers}
+          />}
+          {activePage === "payments" && <PaymentsPage
+            summary={paymentsView} caregivers={caregivers} caregiverOwner={caregiverOwner}
+            loading={paymentBusy} sessionMode={session.mode} onLiquidate={liquidateCaregiverPayments}
+            onRefresh={async () => {
+              if (session.mode !== "api") return notify("info", "En demo se muestra el cálculo local.");
+              setPaymentBusy(true);
+              try { const r = await apiRequest("/pagos/admin/resumen", session.token); setPaymentSummary(r && typeof r === "object" ? r : null); }
+              catch (e) { notify("error", `No se pudo actualizar pagos: ${e.message}`); }
+              finally { setPaymentBusy(false); }
+            }}
           />}
         </div>
         <footer className="footer">Qualify Admin <span>·</span> Gestión de comunidad <span className="footer-right">Hecho con cuidado <span>♥</span></span></footer>
@@ -696,6 +885,7 @@ export default function App() {
 
       {selected && <DetailPanel
         selected={selected} users={users} caregivers={caregivers} elders={elders} caregiverOwner={caregiverOwner} caregiverForUser={caregiverForUser}
+        availableCaregivers={availableCaregivers} mapLoading={mapLoading} mapError={mapError}
         onClose={() => setSelected(null)} onEdit={(kind, record) => setEditing({ kind, record })}
         onDelete={(kind, record) => deleteRecord(kind, record)} onSelectElder={openElder} onSelectUser={openUser}
       />}
@@ -778,8 +968,9 @@ function Login({ onLogin, onTokenLogin, busy }) {
   );
 }
 
-function Overview({ users, clients, caregivers, elders, pending, recent, caregiverOwner, onUserClick, onCaregiverClick, onNavigate }) {
+function Overview({ users, clients, caregivers, elders, pending, services, paymentSummary, recent, caregiverOwner, onUserClick, onCaregiverClick, onNavigate }) {
   const verified = caregivers.filter((caregiver) => caregiver.verificado).length;
+  const payments = paymentSummary || normalizeAdminPaymentSummary(null, services);
   const now = new Date();
   const todayLabel = now.toLocaleDateString("es-MX", { weekday: "long", day: "numeric", month: "long" }).toUpperCase();
   const monthLabel = now.toLocaleDateString("es-MX", { month: "long", year: "numeric" });
@@ -795,6 +986,8 @@ function Overview({ users, clients, caregivers, elders, pending, recent, caregiv
         <StatCard label="Cuidadores" value={caregivers.length} icon="heart" tone="green" meta={`${verified} perfiles verificados`} onClick={() => onNavigate("caregivers")} />
         <StatCard label="Adultos mayores" value={elders.length} icon="elder" tone="peach" meta="En cuidado familiar" onClick={() => onNavigate("elders")} />
         <StatCard label="Por verificar" value={pending.length} icon="shield" tone="yellow" meta={pending.length ? "Requieren tu atención" : "Todo está al día"} onClick={() => onNavigate("verification")} />
+        <StatCard label="Beneficios cuidadores" value={formatMoney(payments.pendingAmount)} icon="clock" tone="yellow" meta={`Acumulado por cobrar · próximo martes ${payments.nextPaymentDate ? dateLabel(payments.nextPaymentDate) : "programado"}`} onClick={() => onNavigate("payments")} />
+        <StatCard label="Ganancia empresa" value={formatMoney(payments.companyCommission)} icon="wallet" tone="green" meta={`Comisión ${payments.commissionRate || 5}% sobre servicios`} onClick={() => onNavigate("payments")} />
       </div>
       <div className="overview-grid">
         <section className="panel activity-panel">
@@ -860,19 +1053,22 @@ function UserDirectory({ title, description, list, emptyText, onSelect, onEdit, 
   </>;
 }
 
-function CaregiverDirectory({ caregivers, caregiverOwner, query, setQuery, onSelect, onEdit, onDelete, onToggleAvailability, availabilityUpdating }) {
+function CaregiverDirectory({ caregivers, services, caregiverOwner, query, setQuery, onSelect, onEdit, onDelete, onToggleAvailability, availabilityUpdating }) {
   const verifiedCount = caregivers.filter((item) => item.verificado).length;
   return <>
     <PageHeader eyebrow="RED DE CUIDADO" title="Cuidadores" description="Perfiles, experiencia y estado de validación de tu equipo." action={<div className="header-chip"><span className="green-dot" /> {verifiedCount} verificados</div>} />
     <section className="panel directory-panel">
       <div className="table-toolbar"><div><h2>Directorio de cuidadores</h2><span>{caregivers.length} perfiles</span></div><SearchBox value={query} onChange={setQuery} placeholder="Buscar cuidador o especialidad..." /></div>
-      <div className="table-scroll"><table><thead><tr><th>CUIDADOR</th><th>ESPECIALIDAD</th><th>EXPERIENCIA</th><th>TARIFA / HORA</th><th>DISPONIBILIDAD</th><th>VERIFICACIÓN</th><th></th></tr></thead><tbody>
+      <div className="table-scroll"><table><thead><tr><th>CUIDADOR</th><th>ESPECIALIDAD</th><th>EXPERIENCIA</th><th>TARIFA / HORA</th><th>PAGOS EN PROCESO</th><th>ACUMULADO NETO</th><th>DISPONIBILIDAD</th><th>VERIFICACIÓN</th><th></th></tr></thead><tbody>
         {caregivers.map((caregiver, index) => {
           const owner = caregiverOwner(caregiver.id) || {};
+          const payments = summarizePayments(services, caregiver.id);
           return <tr key={caregiver.id} className="clickable-row" onClick={() => onSelect(caregiver)}>
             <td><div className="person-cell"><div className={`avatar avatar-tone-${index % 4}`}>{initials(owner.nombre || "CU")}</div><div><strong>{owner.nombre || "Cuidador"}</strong><small>{owner.correo || `Perfil #${caregiver.id}`}</small></div></div></td>
             <td><span className="specialty-pill">{caregiver.titulo || "Sin especialidad"}</span></td><td>{caregiver.anios_experiencia ?? "—"} años</td>
             <td>{caregiver.tarifa_hora != null ? `$${caregiver.tarifa_hora} MXN` : "Sin tarifa"}</td>
+            <td className="payment-metric-cell">{payments ? <><strong>{payments.pendingCount}</strong><small>{formatMoney(payments.pendingAmount)} netos</small></> : "—"}</td>
+            <td className="payment-metric-cell">{payments ? <strong>{formatMoney(payments.netEarned)}</strong> : "—"}</td>
             <td className="caregiver-availability-cell">
               <span className={`status ${caregiver.disponible ? "status-approved" : "status-unavailable"}`}><i />{caregiver.disponible ? "Disponible" : "No disponible"}</span>
               <button
@@ -915,13 +1111,73 @@ function ElderDirectory({ elders, users, onSelect, onEdit, onDelete, onAdd }) {
   </>;
 }
 
-function VerificationPage({ items, caregiverOwner, caregivers, onReview, onSelect }) {
-  const pending = items.filter((item) => item.estado === "pendiente");
+function PaymentsPage({ summary, caregivers, caregiverOwner, loading, sessionMode, onLiquidate, onRefresh }) {
+  const rows = Array.isArray(summary.caregivers) ? summary.caregivers : [];
+  const pagos = Array.isArray(summary.pagos) ? summary.pagos : [];
   return <>
-    <PageHeader eyebrow="CONTROL DE IDENTIDAD" title="Verificaciones" description="Revisa los documentos de identidad enviados por los cuidadores." action={<span className="header-chip"><span className="yellow-dot" /> {pending.length} requieren revisión</span>} />
+    <PageHeader eyebrow="FINANZAS" title="Pagos y beneficios" description="Controla el acumulado de cuidadores, la comisión de la empresa y los cortes semanales." action={<button className="secondary-button refresh-map-button" onClick={onRefresh}><span className={loading ? "refresh-spin" : ""}><Icon name="refresh" size={15} /></span>{loading ? "Actualizando..." : "Actualizar"}</button>} />
+    <div className="stats-grid">
+      <StatCard label="Por pagar a cuidadores" value={formatMoney(summary.pendingAmount)} icon="clock" tone="yellow" meta={`Corte próximo: ${summary.nextPaymentDate ? dateLabel(summary.nextPaymentDate) : "martes"}`} onClick={() => {}} />
+      <StatCard label="Total liquidado" value={formatMoney(summary.liquidatedAmount)} icon="heart" tone="green" meta="Pagado/liquidado a cuidadores" onClick={() => {}} />
+      <StatCard label="Ganancia empresa" value={formatMoney(summary.companyCommission)} icon="wallet" tone="blue" meta={`Comisión ${summary.commissionRate || 5}% (${formatMoney(summary.companyCommission)})`} onClick={() => {}} />
+      <StatCard label="En proceso" value={formatMoney(summary.inProcessAmount ?? summary.pendingAmount)} icon="grid" tone="peach" meta={summary.source === "api" ? `Resumen API · ${summary.servicesCount ?? 0} servicios` : summary.source === "local" ? "Cálculo local (demo)" : "Sin datos de pagos"} onClick={() => {}} />
+    </div>
+    <section className="panel directory-panel">
+      <div className="table-toolbar"><div><h2>Beneficio por cuidador</h2><span>{rows.length ? `${rows.length} cuidadores` : "Detalle por cuidador"}</span></div></div>
+      <div className="table-scroll"><table><thead><tr><th>CUIDADOR</th><th>ACUMULADO POR COBRAR</th><th>TOTAL LIQUIDADO</th><th>COMISIÓN EMPRESA</th><th>SERVICIOS</th><th>PRÓXIMO PAGO</th><th></th></tr></thead><tbody>
+        {rows.map((row, index) => {
+          const caregiverId = row.cuidador_id ?? row.id;
+          const owner = caregiverOwner(caregiverId) || {};
+          const name = row.nombre || row.cuidador_nombre || owner.nombre || `Cuidador #${caregiverId ?? index + 1}`;
+          const pending = numericAmount(row.total_por_cobrar ?? row.acumulado_por_pagar ?? row.acumulado ?? row.pendiente ?? row.monto_por_cobrar) ?? 0;
+          const liquidated = numericAmount(row.total_liquidado ?? row.liquidado ?? row.monto_liquidado) ?? 0;
+          const commission = numericAmount(row.comision ?? row.comision_total ?? row.monto_plataforma ?? row.ganancia_empresa) ?? 0;
+          const nextDate = row.proximo_pago_fecha || summary.nextPaymentDate;
+          return <tr key={caregiverId ?? index}>
+            <td><div className="person-cell"><div className={`avatar avatar-tone-${index % 4}`}>{initials(name)}</div><div><strong>{name}</strong><small>{row.cuidador_correo || owner.correo || (caregiverId ? `ID #${caregiverId}` : "Cuidador")}</small></div></div></td>
+            <td>{formatMoney(pending)}</td>
+            <td>{formatMoney(liquidated)}</td>
+            <td>{formatMoney(commission)}</td>
+            <td>{row.servicios_por_liquidar ?? row.servicios ?? "—"}</td>
+            <td>{nextDate ? dateLabel(nextDate) : "Martes"}</td>
+            <td>{caregiverId && <button className="secondary-button" onClick={() => onLiquidate(caregiverId, name)} disabled={sessionMode !== "api"}>Liquidar</button>}</td>
+          </tr>;
+        })}
+      </tbody></table></div>
+      {!rows.length && <EmptyState title={loading ? "Cargando pagos" : "Sin detalle por cuidador"} text={sessionMode === "api" ? "La API no devolvió un listado por cuidador o aún no hay pagos para mostrar." : "En modo demo no hay endpoint de pagos; se muestran totales calculados localmente arriba."} />}
+    </section>
+    <section className="panel directory-panel" style={{ marginTop: 16 }}>
+      <div className="table-toolbar"><div><h2>Movimientos de pagos</h2><span>{pagos.length ? `${pagos.length} registros` : "Sin registros"}</span></div></div>
+      <div className="table-scroll"><table><thead><tr><th>SERVICIO</th><th>CUIDADOR</th><th>FAMILIAR</th><th>TOTAL</th><th>COMISIÓN</th><th>NETO CUIDADOR</th><th>ESTADO PAGO</th><th>FECHA</th></tr></thead><tbody>
+        {pagos.map((p) => (
+          <tr key={p.servicio_id || p.id}>
+            <td>#{p.servicio_id || p.id}</td>
+            <td>{p.cuidador_nombre || `#${p.cuidador_id || "—"}`}</td>
+            <td>{p.familiar_nombre || "—"}</td>
+            <td>{formatMoney(numericAmount(p.total) ?? 0)}</td>
+            <td>{formatMoney(numericAmount(p.monto_plataforma ?? p.comision) ?? 0)}</td>
+            <td>{formatMoney(numericAmount(p.monto_cuidador ?? (numericAmount(p.total) != null ? numericAmount(p.total) - (numericAmount(p.monto_plataforma ?? p.comision) ?? 0) : null)) ?? 0)}</td>
+            <td><span className={`status ${p.estado_pago === "liquidado" || p.estado_pago === "pagado" ? "status-approved" : "status-pending"}`}><i />{p.estado_pago || "—"}</span></td>
+            <td>{dateLabel(p.creado_en || p.pagado_en || p.fecha)}</td>
+          </tr>
+        ))}
+      </tbody></table></div>
+      {!pagos.length && <EmptyState title="Sin movimientos" text={sessionMode === "api" ? "No hay pagos registrados en la API." : "Conecta la API para ver movimientos reales."} />}
+    </section>
+  </>;
+}
+
+function VerificationPage({ items, caregiverOwner, caregivers, onReview, onVerifyCaregiver, verificationUpdating, onSelect }) {
+  const pending = items.filter((item) => item.estado === "pendiente");
+  const caregiversWithRequest = new Set(items.map((item) => String(item.cuidador_id)));
+  const caregiversWithoutPendingRequest = caregivers.filter((caregiver) =>
+    !caregiver.verificado && !caregiversWithRequest.has(String(caregiver.id)),
+  );
+  return <>
+    <PageHeader eyebrow="CONTROL DE IDENTIDAD" title="Verificaciones" description="Revisa solicitudes recibidas y perfiles sin solicitud pendiente." action={<span className="header-chip"><span className="yellow-dot" /> {pending.length} solicitudes pendientes</span>} />
     <div className="verification-note"><span className="verification-note-icon"><Icon name="shield" size={19} /></span><div><strong>Revisa cada perfil con atención</strong><p>Al aprobar una verificación, el perfil quedará marcado como verificado en Qualify.</p></div></div>
     <section className="panel directory-panel verification-directory">
-      <div className="table-toolbar"><div><h2>Solicitudes de verificación</h2><span>{items.length} en total</span></div></div>
+      <div className="table-toolbar"><div><h2>Solicitudes pendientes</h2><span>{pending.length} en total</span></div></div>
       {pending.length ? <div className="verification-cards">{pending.map((item) => {
         const caregiver = caregivers.find((profile) => String(profile.id) === String(item.cuidador_id)) || item.cuidadores;
         const owner = caregiverOwner(item.cuidador_id) || item.usuarios || {};
@@ -935,6 +1191,26 @@ function VerificationPage({ items, caregiverOwner, caregivers, onReview, onSelec
           <div className="verification-actions"><button className="secondary-button" onClick={() => caregiver && onSelect(caregiver)}>Ver perfil</button><button className="reject-button" onClick={() => onReview(item, "rechazado")}><Icon name="close" size={15} /> Rechazar</button><button className="approve-button" onClick={() => onReview(item, "aprobado")}><Icon name="check" size={15} /> Aprobar</button></div>
         </article>;
       })}</div> : <EmptyState title="Todo está al día" text="No hay verificaciones pendientes de revisar." />}
+    </section>
+    <section className="panel directory-panel verification-directory">
+      <div className="table-toolbar"><div><h2>Perfiles sin solicitud pendiente</h2><span>{caregiversWithoutPendingRequest.length} perfiles</span></div></div>
+      <p className="verification-history-note">La API no entrega el historial de solicitudes rechazadas; esta lista reúne cuidadores no verificados que no aparecen entre las solicitudes pendientes.</p>
+      {caregiversWithoutPendingRequest.length ? <div className="verification-cards">{caregiversWithoutPendingRequest.map((caregiver) => {
+        const owner = caregiverOwner(caregiver.id) || {};
+        return <article className="verification-card verification-direct-card" key={caregiver.id}>
+          <button className="verification-person" onClick={() => onSelect(caregiver)}>
+            <div className="avatar avatar-tone-2">{initials(owner.nombre || "CU")}</div>
+            <div><strong>{owner.nombre || "Cuidador"}</strong><span>{caregiver.titulo || "Perfil de cuidador"} · Perfil #{caregiver.id}</span></div>
+          </button>
+          <div className="document-status"><span className="document-icon"><Icon name="shield" size={17} /></span><div><strong>Sin solicitud pendiente</strong><span>Este perfil no tiene documentos pendientes de revisión.</span></div></div>
+          <div className="verification-actions verification-direct-actions">
+            <button className="secondary-button" onClick={() => onSelect(caregiver)}>Ver perfil</button>
+            <button className="approve-button" onClick={() => onVerifyCaregiver(caregiver)} disabled={verificationUpdating}>
+              <Icon name="check" size={15} /> {verificationUpdating ? "Verificando..." : "Verificar"}
+            </button>
+          </div>
+        </article>;
+      })}</div> : <EmptyState title="No hay perfiles pendientes" text="Todos los cuidadores están verificados o tienen una solicitud pendiente." />}
     </section>
   </>;
 }
@@ -1072,8 +1348,8 @@ function CaregiverMap({ caregivers, selectedId, onSelect }) {
       }
     });
 
-    if (caregivers.length && !hasCenteredRef.current) {
-      const locations = caregivers.map((caregiver) => [Number(caregiver.latitud), Number(caregiver.longitud)]);
+    const locations = caregivers.map(caregiverCoordinates).filter(Boolean);
+    if (locations.length && !hasCenteredRef.current) {
       if (locations.length === 1) map.setView(locations[0], 13);
       else map.fitBounds(L.latLngBounds(locations).pad(0.18), { maxZoom: 13 });
       hasCenteredRef.current = true;
@@ -1098,11 +1374,15 @@ function EmptyState({ title, text }) {
   return <div className="empty-state"><span className="empty-icon"><Icon name="sparkle" size={20} /></span><strong>{title}</strong><p>{text}</p></div>;
 }
 
-function DetailPanel({ selected, users, caregivers, elders, caregiverOwner, caregiverForUser, onClose, onEdit, onDelete, onSelectElder, onSelectUser }) {
+function DetailPanel({ selected, users, caregivers, elders, caregiverOwner, caregiverForUser, availableCaregivers, mapLoading, mapError, onClose, onEdit, onDelete, onSelectElder, onSelectUser }) {
   const { kind, record } = selected;
   const isElder = kind === "elder";
   const isCaregiver = kind === "caregiver";
   const owner = isCaregiver ? caregiverOwner(record.id) : null;
+  const caregiverLocation = isCaregiver
+    ? availableCaregivers.find((item) => String(item.cuidador_id) === String(record.id))
+    : null;
+  const isCaregiverAvailable = isCaregiver && record.disponible === true;
   const user = isElder ? users.find((item) => String(item.id) === String(record.familiar_id)) : record;
   const profile = isCaregiver ? record : caregiverForUser(record.id);
   const relatedElders = !isElder && !isCaregiver ? elders.filter((item) => String(item.familiar_id) === String(record.id)) : [];
@@ -1117,7 +1397,17 @@ function DetailPanel({ selected, users, caregivers, elders, caregiverOwner, care
           {!isElder && <><DetailLine icon="mail" label="Correo electrónico" value={owner?.correo || user?.correo} /><DetailLine icon="phone" label="Teléfono" value={owner?.telefono || user?.telefono} /><DetailLine icon="clock" label="Fecha de creación" value={dateLabel((owner || user)?.creado_en)} /></>}
           {isElder && <><DetailLine icon="clock" label="Fecha de nacimiento" value={record.nacimiento ? dateLabel(record.nacimiento) : "No registrada"} /><DetailLine icon="users" label="Familiar responsable" value={user?.nombre || "No disponible"} /></>}
         </section>
-        {isCaregiver && <section className="detail-section"><h3>Perfil profesional</h3><DetailLine icon="shield" label="Título" value={record.titulo} /><DetailLine icon="clock" label="Experiencia" value={record.anios_experiencia != null ? `${record.anios_experiencia} años` : null} /><DetailLine icon="heart" label="Tarifa por hora" value={record.tarifa_hora != null ? `$${record.tarifa_hora} MXN` : null} /><div className="detail-long"><span>Especialidades</span><p>{record.especialidades || "No registradas"}</p></div>{record.descripcion && <div className="detail-long"><span>Acerca del cuidador</span><p>{record.descripcion}</p></div>}</section>}
+        {isCaregiver && <section className="detail-section"><h3>Perfil profesional</h3><DetailLine icon="users" label="ID del cuidador" value={`#${record.id}`} /><DetailLine icon="shield" label="Título" value={record.titulo} /><DetailLine icon="clock" label="Experiencia" value={record.anios_experiencia != null ? `${record.anios_experiencia} años` : null} /><DetailLine icon="heart" label="Tarifa por hora" value={record.tarifa_hora != null ? `$${record.tarifa_hora} MXN` : null} /><div className="detail-long"><span>Especialidades</span><p>{record.especialidades || "No registradas"}</p></div>{record.descripcion && <div className="detail-long"><span>Acerca del cuidador</span><p>{record.descripcion}</p></div>}</section>}
+        {isCaregiver && isCaregiverAvailable && <section className="detail-section caregiver-location-section">
+          <h3>Ubicación del cuidador</h3>
+          {caregiverLocation && hasCoordinates(caregiverLocation) ? <>
+            <div className="caregiver-profile-map"><CaregiverMap caregivers={[caregiverLocation]} selectedId={caregiverLocation.cuidador_id} onSelect={() => null} /></div>
+            <p className="caregiver-profile-location-label"><Icon name="map" size={13} /> Ubicación aproximada</p>
+            {caregiverLocation.direccion_formateada && <p className="caregiver-profile-address">{caregiverLocation.direccion_formateada}</p>}
+          </> : <p className="caregiver-profile-location-empty">
+            {mapLoading ? "Consultando ubicación reciente..." : mapError ? `No se pudo consultar la ubicación: ${mapError}` : "No hay una ubicación reciente disponible para este cuidador."}
+          </p>}
+        </section>}
         {isElder && <section className="detail-section"><h3>Datos de cuidado</h3><div className="detail-long"><span>Condiciones</span><p>{record.condiciones || "Sin condiciones registradas"}</p></div><div className="detail-long"><span>Notas</span><p>{record.notas || "Sin notas"}</p></div></section>}
         {!isCaregiver && !isElder && <section className="detail-section"><div className="section-title-row"><h3>Personas registradas</h3><span className="count-bubble">{relatedElders.length}</span></div>{relatedElders.length ? relatedElders.map((elder) => <button className="related-person" key={elder.id} onClick={() => onSelectElder(elder)}><div className="avatar avatar-small elder-avatar"><Icon name="elder" size={16} /></div><span><strong>{elder.nombre}</strong><small>{elder.nacimiento ? `Nació el ${dateLabel(elder.nacimiento)}` : "Sin fecha de nacimiento"}</small></span><Icon name="chevron" size={15} /></button>) : <p className="no-related">Este cliente todavía no registra personas mayores.</p>}</section>}
         {isElder && user && <button className="related-family" onClick={() => onSelectUser(user)}><div className="avatar avatar-small">{initials(user.nombre)}</div><span><small>CUENTA FAMILIAR</small><strong>{user.nombre}</strong></span><Icon name="chevron" size={15} /></button>}

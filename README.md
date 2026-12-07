@@ -40,11 +40,11 @@ Si falla el inicio de sesión con la API, la aplicación inicia el modo demo y m
 - Edición y eliminación de registros, según los permisos que conceda la API.
 - Activación y desactivación de disponibilidad de cuidadores.
 - Revisión de verificaciones pendientes, sujeta a permisos de administrador en el servidor.
-- Directorio de cuidadores libres. El mapa y la ubicación aproximada se muestran al abrir un perfil.
+- Directorio de cuidadores libres. El mapa y la ubicación aproximada se muestran en el perfil cuando la disponibilidad está activa y hay GPS reciente.
 
 ### Cuidadores disponibles y mapa
 
-La aplicación consulta `GET /api/cuidadores/mapa` al entrar a **Disponibles ahora** y vuelve a actualizar la lista cada 15 segundos. El mapa se renderiza solo después de seleccionar un perfil; las coordenadas del servicio tienen una precisión aproximada de 200 metros.
+La aplicación consulta `GET /api/cuidadores/mapa` al entrar a **Disponibles ahora** o **Cuidadores** y vuelve a actualizar la lista cada 15 segundos. El mapa se renderiza al abrir el perfil de un cuidador activo con ubicación reciente; las coordenadas del servicio tienen una precisión aproximada de 200 metros.
 
 Activar la disponibilidad desde el panel no envía la ubicación GPS. Para aparecer en el mapa, el cuidador debe cumplir todos estos requisitos:
 
@@ -67,12 +67,21 @@ La aplicación usa, entre otros, estos endpoints:
 | Listar usuarios/clientes | `GET /api/usuarios` |
 | Listar cuidadores | `GET /api/cuidadores` |
 | Listar adultos mayores | `GET /api/abuelos` |
+| Listar servicios y pagos | `GET /api/servicios` |
 | Listar verificaciones pendientes | `GET /api/verificacion/pendientes` |
+| Aprobar o rechazar verificación | `POST /api/verificacion/revisar` |
+| Actualizar/verificar perfil de cuidador | `PUT /api/cuidadores/{id}` |
 | Consultar cuidadores libres para el mapa | `GET /api/cuidadores/mapa` |
 | Cambiar disponibilidad de un cuidador | `PUT /api/cuidadores/{id}/disponible` |
 | Reportar ubicación GPS del cuidador | `PUT /api/cuidadores/{id}/ubicacion` |
 
 Las operaciones que modifican datos requieren autorización y pueden estar restringidas por rol. La interfaz no sustituye los permisos que debe validar el servidor.
+
+Las listas del panel esperan arreglos JSON, como se define en Swagger. La revisión envía `verificacion_id` y `estado` (`aprobado` o `rechazado`); `motivo_rechazo` se incluye cuando se proporciona. Si la API no está disponible o responde con un formato distinto, el panel muestra el error en lugar de presentar registros de demostración como datos reales.
+
+El resumen de pagos cuenta servicios con `estado_pago: pendiente` y muestra su importe neto pendiente, excluyendo servicios cancelados. El acumulado neto por cuidador suma `total - comision` (la comisión es un importe en MXN) de los servicios no cancelados con pago `pagado` o `liquidado`.
+
+La sección **Perfiles sin solicitud pendiente** muestra cuidadores no verificados que no aparecen en `GET /api/verificacion/pendientes` y permite marcarlos como verificados mediante `PUT /api/cuidadores/{id}` con `{ "verificado": true }`. Como Swagger no expone el historial de solicitudes, la lista también puede incluir una solicitud rechazada anteriormente.
 
 ## Desarrollo y configuración
 
