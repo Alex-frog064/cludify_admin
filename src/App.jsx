@@ -641,7 +641,7 @@ export default function App() {
         if (nextAvailability) refreshAvailableRef.current?.();
       }
       notify("success", nextAvailability
-        ? `Disponibilidad activada. Para aparecer en el mapa, el cuidador debe reportar su GPS real en /api/cuidadores/${caregiver.id}/ubicacion y no tener un servicio activo.`
+        ? "Disponibilidad activada. El cuidador ya aparece como activo; el mapa usará su última ubicación conocida si aún no reporta GPS."
         : "Disponibilidad desactivada.");
     } catch (error) {
       notify("error", `No se pudo actualizar la disponibilidad: ${error.message}`);
@@ -1245,8 +1245,15 @@ function AvailabilityPage({ caregivers, query, setQuery, demoMode, loading, refr
           <div className="selected-map-heading"><div><h2>Ubicación del cuidador</h2><p>Ubicación aproximada, con precisión cercana a 200 m.</p></div></div>
           {hasCoordinates(selected) ? <>
             <div className="selected-map-frame"><CaregiverMap caregivers={[selected]} selectedId={selectedId} onSelect={setSelectedId} /></div>
-            {selected.direccion_formateada && <div className="selected-location-details"><span><Icon name="map" size={14} /> Ubicación aproximada</span><strong>{selected.direccion_formateada}</strong></div>}
-          </> : <div className="availability-location-missing"><span><Icon name="map" size={20} /></span><strong>Ubicación no disponible</strong><p>Este cuidador no tiene una ubicación reciente para mostrar. Intenta actualizar el mapa más tarde.</p><button className="secondary-button" onClick={onRefresh} disabled={refreshing}>{refreshing ? "Actualizando..." : "Actualizar ubicación"}</button></div>}
+            {selected.ubicacion_origen === "ultima_conocida" ? (
+              <div className="selected-location-details">
+                <span><Icon name="map" size={14} /> Última ubicación conocida</span>
+                <strong>Reportada durante un servicio{selected.actualizado_en ? ` el ${dateLabel(selected.actualizado_en)}` : ""}. No hay GPS libre reciente.</strong>
+              </div>
+            ) : selected.direccion_formateada ? (
+              <div className="selected-location-details"><span><Icon name="map" size={14} /> Ubicación aproximada</span><strong>{selected.direccion_formateada}</strong></div>
+            ) : null}
+          </> : <div className="availability-location-missing"><span><Icon name="map" size={20} /></span><strong>Ubicación no disponible</strong><p>Este cuidador está activo, pero todavía no ha reportado su GPS ni tiene una ubicación de servicio reciente.</p><button className="secondary-button" onClick={onRefresh} disabled={refreshing}>{refreshing ? "Actualizando..." : "Actualizar ubicación"}</button></div>}
         </section>
       </div>
     </section> : <section className="panel available-directory-panel">
@@ -1265,7 +1272,7 @@ function AvailabilityPage({ caregivers, query, setQuery, demoMode, loading, refr
         </button>
       ))}</div> : <EmptyState
         title={loading ? "Buscando cuidadores" : query ? "Sin coincidencias" : "No hay cuidadores activos ahora"}
-        text={loading ? "Consultando disponibilidad y ubicaciones recientes." : query ? "Prueba con otro nombre o especialidad." : "Activar «Estoy disponible» no reporta GPS. El cuidador también debe enviar su ubicación real mediante PUT /api/cuidadores/{id}/ubicacion; el mapa solo incluye perfiles verificados, sin servicio activo y con ubicación reciente (menos de 2 minutos)."}
+        text={loading ? "Consultando disponibilidad y ubicaciones recientes." : query ? "Prueba con otro nombre o especialidad." : "Aquí aparecen los cuidadores verificados con disponibilidad activa y sin un servicio en curso. Si no han reportado GPS reciente, se muestra su última ubicación conocida o el aviso de ubicación no disponible."}
       />}
     </section>}
   </>;
@@ -1393,7 +1400,7 @@ function DetailPanel({ selected, users, caregivers, elders, caregiverOwner, care
           <h3>Ubicación del cuidador</h3>
           {caregiverLocation && hasCoordinates(caregiverLocation) ? <>
             <div className="caregiver-profile-map"><CaregiverMap caregivers={[caregiverLocation]} selectedId={caregiverLocation.cuidador_id} onSelect={() => null} /></div>
-            <p className="caregiver-profile-location-label"><Icon name="map" size={13} /> Ubicación aproximada</p>
+            <p className="caregiver-profile-location-label"><Icon name="map" size={13} /> {caregiverLocation.ubicacion_origen === "ultima_conocida" ? `Última ubicación conocida${caregiverLocation.actualizado_en ? ` (${dateLabel(caregiverLocation.actualizado_en)})` : ""}` : "Ubicación aproximada"}</p>
             {caregiverLocation.direccion_formateada && <p className="caregiver-profile-address">{caregiverLocation.direccion_formateada}</p>}
           </> : <p className="caregiver-profile-location-empty">
             {mapLoading ? "Consultando ubicación reciente..." : mapError ? `No se pudo consultar la ubicación: ${mapError}` : "No hay una ubicación reciente disponible para este cuidador."}
@@ -1653,7 +1660,16 @@ function PaymentsPage({ data, loading, onRefresh, onChangeState, onLiquidarCuida
                     <PaymentProgressBar estado={p.estado_pago} />
                   </td>
                   <td>
-                    <div style={{ display: "flex", gap: 6 }}>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {p.estado_pago !== "pagado" && p.estado_pago !== "liquidado" && p.estado_pago !== "cancelado" && (
+                        <button
+                          className="btn-primary"
+                          title="Registrar el pago recibido para poder liquidarlo al cuidador"
+                          onClick={() => onChangeState(p.servicio_id, "pagado")}
+                        >
+                          Marcar pagado
+                        </button>
+                      )}
                       {p.estado_pago === "pagado" && (
                         <button className="btn-primary" onClick={() => onChangeState(p.servicio_id, "liquidado")}>
                           Liquidar
