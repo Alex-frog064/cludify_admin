@@ -779,13 +779,42 @@ export default function App() {
     }
     if (!window.confirm(`¿Liquidar los servicios pagados de ${name || "este cuidador"}?`)) return;
     try {
-      await apiRequest(`/pagos/admin/liquidar-cuidador/${caregiverId}`, session.token, { method: "POST" });
+      const liquidacion = await apiRequest(`/pagos/admin/liquidar-cuidador/${caregiverId}`, session.token, { method: "POST" });
       const result = await apiRequest("/pagos/admin/resumen", session.token);
       setPaymentSummary(result && typeof result === "object" ? result : null);
       if (result && typeof result === "object") setPaymentsData(result);
-      notify("success", "Liquidación registrada.");
+      const cantidad = liquidacion?.servicios_liquidados || 0;
+      const monto = liquidacion?.monto_liquidado || 0;
+      notify(
+        "success",
+        cantidad > 0
+          ? `Liquidación lista: ${cantidad} servicio(s) por ${formatMoney(monto)}.`
+          : "No había servicios pagados por liquidar."
+      );
     } catch (error) {
       notify("error", `No se pudo liquidar: ${error.message}`);
+    }
+  }
+
+  async function syncPayments() {
+    if (session.mode !== "api") {
+      notify("info", "La automatización de pagos solo está disponible con la API conectada.");
+      return;
+    }
+    setPaymentsLoading(true);
+    try {
+      const res = await apiRequest("/pagos/admin/sincronizar", session.token, { method: "POST" });
+      const result = await apiRequest("/pagos/admin/resumen", session.token);
+      if (result && typeof result === "object") {
+        setPaymentSummary(result);
+        setPaymentsData(result);
+      }
+      const ciclo = res?.resultado || {};
+      notify("success", `Sincronización lista: ${ciclo.sincronizados || 0} pagos actualizados, ${ciclo.liquidados || 0} liquidados.`);
+    } catch (error) {
+      notify("error", `No se pudo sincronizar: ${error.message}`);
+    } finally {
+      setPaymentsLoading(false);
     }
   }
 
@@ -886,6 +915,7 @@ export default function App() {
                   setPaymentsLoading(false);
                 }
               }}
+              onSync={syncPayments}
               onChangeState={async (servicioId, estado_pago) => {
                 if (!session || session.mode !== "api") return;
                 try {
@@ -1514,180 +1544,304 @@ function PaymentProgressBar({ estado }) {
   );
 }
 
-function PaymentsPage({ data, loading, onRefresh, onChangeState, onLiquidarCuidador }) {
+const PAYMENT_FILTERS = [
+  { key: "todos", label: "Todos" },
+  { key: "pendiente", label: "Pendientes" },
+  { key: "en_proceso", label: "En proceso" },
+  { key: "pagado", label: "Pagados" },
+  { key: "liquidado", label: "Liquidados" },
+  { key: "cancelado", label: "Cancelados" },
+];
+
+const PAYMENT_STATUS_META = {
+  pendiente: { label: "Pendiente", tone: "neutral" },
+  en_proceso: { label: "En proceso", tone: "warning" },
+  pagado: { label: "Pagado", tone: "info" },
+  liquidado: { label: "Liquidado", tone: "success" },
+  cancelado: { label: "Cancelado", tone: "danger" },
+};
+
+function paymentStatusMeta(estado) {
+  return PAYMENT_STATUS_META[estado] || { label: estado || "Sin estado", tone: "neutral" };
+}
+
+function paymentDateTime(value) {
+  if (!value) return "Sin registro";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Sin registro";
+  return date.toLocaleString("es-MX", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function PaymentsPage({ data, loading, onRefresh, onSync, onChangeState, onLiquidarCuidador }) {
   const [filter, setFilter] = useState("todos");
   useEffect(() => {
     onRefresh();
   }, []);
 
-  const pagos = (data?.pagos || []).filter((p) => (filter === "todos" ? true : p.estado_pago === filter));
-  const totales = data?.totales || { total_cobrado: 0, comision_total: 0, por_liquidar: 0, en_proceso: 0 };
+  const todosPagos = data?.pagos || [];
+  const pagos = todosPagos.filter((p) => (filter === "todos" ? true : p.estado_pago === filter));
+  const totales = data?.totales || {};
   const acumuladoCuidadores = data?.acumulado_cuidadores || [];
   const proximoPago = data?.proximo_pago_fecha || "próximo martes";
+  const automatizacion = data?.automatizacion;
+  const autoActiva = Boolean(automatizacion?.activo && automatizacion?.stripe_configurado);
+  const ultimoResultado = automatizacion?.ultimo_resultado || {};
+  const ultimaSync = automatizacion?.ultima_ejecucion
+    ? paymentDateTime(automatizacion.ultima_ejecucion)
+    : "Aún no se ha ejecutado";
+  const conteos = PAYMENT_FILTERS.reduce((acc, item) => {
+    acc[item.key] = item.key === "todos"
+      ? todosPagos.length
+      : todosPagos.filter((p) => p.estado_pago === item.key).length;
+    return acc;
+  }, {});
 
   return (
-    <section className="page-section">
-      <div className="section-head">
-        <div>
-          <h2>Monitor de Pagos y Comisiones (5%)</h2>
-          <p className="muted">Seguimiento en tiempo real del flujo de pago entre familiar, plataforma y cuidador.</p>
-        </div>
-        <button className="btn-secondary" onClick={onRefresh} disabled={loading}>
-          {loading ? "Actualizando..." : "Actualizar"}
-        </button>
-      </div>
-
-      <div className="kpi-grid">
-        <div className="kpi-card">
-          <span className="kpi-label">Total cobrado</span>
-          <strong className="kpi-value">${Number(totales.total_cobrado || 0).toFixed(2)} MXN</strong>
-        </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Comisión Qualify (5%)</span>
-          <strong className="kpi-value">${Number(totales.comision_total || 0).toFixed(2)} MXN</strong>
-        </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Por liquidar a cuidadores</span>
-          <strong className="kpi-value">${Number(totales.por_liquidar || 0).toFixed(2)} MXN</strong>
-        </div>
-        <div className="kpi-card">
-          <span className="kpi-label">Pagos en proceso</span>
-          <strong className="kpi-value">{totales.en_proceso || 0}</strong>
-        </div>
-      </div>
-
-      <div className="table-card" style={{ marginTop: 16, padding: 16 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
-          <div>
-            <h3 style={{ margin: 0 }}>Dinero acumulado por cuidador</h3>
-            <p className="muted" style={{ margin: "4px 0 0" }}>
-              Los pagos acumulados de la semana se liquidan cada <strong>martes</strong> (próximo corte: {proximoPago}).
-            </p>
+    <section className="page-section payments-page">
+      <header className="payments-hero">
+        <div className="payments-hero-copy">
+          <span className="eyebrow">FINANZAS · COBROS Y LIQUIDACIONES</span>
+          <h2>Pagos automatizados</h2>
+          <p>Stripe concilia los cobros con tarjeta y liquida automáticamente los servicios finalizados de cuidadores con Stripe Connect.</p>
+          <div className="payments-hero-badges">
+            <span className={`auto-pill ${autoActiva ? "is-live" : "is-paused"}`}>
+              <i />
+              {autoActiva ? "Automatización activa" : "Automatización en espera"}
+            </span>
+            <span className="auto-pill is-soft">
+              <Icon name="clock" size={12} />
+              Corte semanal: martes {proximoPago}
+            </span>
           </div>
         </div>
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Cuidador</th>
-              <th>Servicios por liquidar</th>
-              <th>Acumulado por pagar</th>
-              <th>Total ya liquidado</th>
-              <th>Acción</th>
-            </tr>
-          </thead>
-          <tbody>
-            {acumuladoCuidadores.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="muted" style={{ textAlign: "center", padding: 16 }}>
-                  No hay cuidadores con pagos registrados todavía.
-                </td>
-              </tr>
-            ) : (
-              acumuladoCuidadores.map((c) => (
-                <tr key={c.cuidador_id}>
-                  <td>
-                    <strong>{c.cuidador_nombre}</strong>
-                    {c.cuidador_correo ? <div className="muted" style={{ fontSize: 12 }}>{c.cuidador_correo}</div> : null}
-                  </td>
-                  <td>{c.servicios_por_liquidar}</td>
-                  <td><strong>${Number(c.acumulado_por_pagar || 0).toFixed(2)} MXN</strong></td>
-                  <td>${Number(c.total_liquidado || 0).toFixed(2)} MXN</td>
-                  <td>
-                    <button
-                      className="btn-primary"
-                      disabled={!c.acumulado_por_pagar || c.acumulado_por_pagar <= 0}
-                      onClick={() => onLiquidarCuidador(c.cuidador_id, c.cuidador_nombre)}
-                    >
-                      Liquidar (Martes)
-                    </button>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      <div className="filter-row" style={{ display: "flex", gap: 8, margin: "16px 0", flexWrap: "wrap" }}>
-        {["todos", "pendiente", "en_proceso", "pagado", "liquidado", "cancelado"].map((f) => (
-          <button
-            key={f}
-            className={filter === f ? "btn-primary" : "btn-secondary"}
-            onClick={() => setFilter(f)}
-          >
-            {f.replace("_", " ")}
+        <div className="payments-hero-actions">
+          <button className="payments-sync-button" onClick={onSync} disabled={loading}>
+            <span className={loading ? "refresh-spin" : ""}><Icon name="refresh" size={15} /></span>
+            {loading ? "Sincronizando..." : "Sincronizar ahora"}
           </button>
-        ))}
+          <button className="secondary-button" onClick={onRefresh} disabled={loading}>
+            Actualizar vista
+          </button>
+        </div>
+      </header>
+
+      <div className="payment-stats">
+        <article className="payment-stat stat-green">
+          <span className="payment-stat-icon"><Icon name="wallet" size={20} /></span>
+          <div>
+            <span className="payment-stat-label">Total cobrado</span>
+            <strong>{formatMoney(totales.total_cobrado || 0)}</strong>
+            <small>{totales.servicios_totales || 0} servicios registrados</small>
+          </div>
+        </article>
+        <article className="payment-stat stat-blue">
+          <span className="payment-stat-icon"><Icon name="sparkle" size={20} /></span>
+          <div>
+            <span className="payment-stat-label">Comisión Qualify 5%</span>
+            <strong>{formatMoney(totales.comision_total || 0)}</strong>
+            <small>Ingreso de la plataforma</small>
+          </div>
+        </article>
+        <article className="payment-stat stat-amber">
+          <span className="payment-stat-icon"><Icon name="clock" size={20} /></span>
+          <div>
+            <span className="payment-stat-label">Por liquidar</span>
+            <strong>{formatMoney(totales.por_liquidar || 0)}</strong>
+            <small>Listo para pagar al cuidador</small>
+          </div>
+        </article>
+        <article className="payment-stat stat-slate">
+          <span className="payment-stat-icon"><Icon name="card" size={20} /></span>
+          <div>
+            <span className="payment-stat-label">Pendiente de cobro</span>
+            <strong>{formatMoney(totales.total_pendiente || 0)}</strong>
+            <small>{totales.servicios_pendientes || 0} servicios por cobrar</small>
+          </div>
+        </article>
       </div>
 
-      <div className="table-card">
-        <table className="data-table">
-          <thead>
-            <tr>
-              <th>Servicio</th>
-              <th>Familiar / Paciente</th>
-              <th>Cuidador</th>
-              <th>Total</th>
-              <th>Comisión (5%)</th>
-              <th>Cuidador (95%)</th>
-              <th>Progreso del pago</th>
-              <th>Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            {pagos.length === 0 ? (
-              <tr>
-                <td colSpan={8} style={{ textAlign: "center", padding: 24 }}>
-                  No hay pagos registrados con este filtro.
-                </td>
-              </tr>
-            ) : (
-              pagos.map((p) => (
-                <tr key={p.servicio_id}>
-                  <td>#{p.servicio_id}</td>
-                  <td>
-                    <div>{p.familiar_nombre}</div>
-                    <small className="muted">Paciente: {p.abuelo_nombre}</small>
-                  </td>
-                  <td>
-                    <div>{p.cuidador_nombre}</div>
-                    <small className="muted">{p.cuidador_titulo}</small>
-                  </td>
-                  <td>${Number(p.total).toFixed(2)}</td>
-                  <td>${Number(p.monto_plataforma).toFixed(2)}</td>
-                  <td>${Number(p.monto_cuidador).toFixed(2)}</td>
-                  <td style={{ minWidth: 220 }}>
-                    <PaymentProgressBar estado={p.estado_pago} />
-                  </td>
-                  <td>
-                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                      {p.estado_pago !== "pagado" && p.estado_pago !== "liquidado" && p.estado_pago !== "cancelado" && (
-                        <button
-                          className="btn-primary"
-                          title="Registrar el pago recibido para poder liquidarlo al cuidador"
-                          onClick={() => onChangeState(p.servicio_id, "pagado")}
-                        >
-                          Marcar pagado
-                        </button>
-                      )}
-                      {p.estado_pago === "pagado" && (
-                        <button className="btn-primary" onClick={() => onChangeState(p.servicio_id, "liquidado")}>
-                          Liquidar
-                        </button>
-                      )}
-                      {p.estado_pago !== "cancelado" && p.estado_pago !== "liquidado" && (
-                        <button className="btn-secondary" onClick={() => onChangeState(p.servicio_id, "cancelado")}>
-                          Cancelar
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))
+      <section className={`automation-card ${autoActiva ? "is-live" : "is-paused"}`}>
+        <span className="automation-icon"><Icon name="sparkle" size={22} /></span>
+        <div className="automation-copy">
+          <div className="automation-title-row">
+            <strong>{autoActiva ? "Pagos y liquidaciones automáticas" : "Automatización pendiente de Stripe"}</strong>
+            <span className="automation-badge">
+              {autoActiva ? `Cada ${automatizacion?.intervalo_minutos || 5} min` : "Stripe no configurado"}
+            </span>
+          </div>
+          <p>
+            {autoActiva
+              ? "La plataforma revisa Stripe, actualiza los pagos y transfiere el 95% al cuidador cuando su cuenta Connect está lista."
+              : "Configura STRIPE_SECRET_KEY en el servidor para activar la conciliación y las transferencias automáticas."}
+          </p>
+          <div className="automation-meta">
+            <span><Icon name="refresh" size={12} /> Última ejecución: <b>{ultimaSync}</b></span>
+            <span><Icon name="check" size={12} /> Revisados: <b>{ultimoResultado.revisados || 0}</b></span>
+            <span><Icon name="wallet" size={12} /> Liquidados: <b>{ultimoResultado.liquidados || 0}</b></span>
+            {(ultimoResultado.requieren_connect || 0) > 0 && (
+              <span className="automation-warning"><Icon name="shield" size={12} /> Requieren Connect: <b>{ultimoResultado.requieren_connect}</b></span>
             )}
-          </tbody>
-        </table>
-      </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="payments-block">
+        <div className="payments-block-head">
+          <div>
+            <h3>Liquidaciones por cuidador</h3>
+            <p>Saldo acumulado de servicios pagados que aún no se transfiere al cuidador.</p>
+          </div>
+          <span className="payments-block-count">{acumuladoCuidadores.length}</span>
+        </div>
+
+        {acumuladoCuidadores.length === 0 ? (
+          <div className="payments-empty">
+            <span><Icon name="wallet" size={22} /></span>
+            <strong>Sin liquidaciones pendientes</strong>
+            <p>Cuando un familiar pague un servicio, aquí aparecerá el saldo del cuidador listo para transferirse.</p>
+          </div>
+        ) : (
+          <div className="settlement-grid">
+            {acumuladoCuidadores.map((c, index) => (
+              <article className="settlement-card" key={c.cuidador_id}>
+                <div className="settlement-top">
+                  <div className={`avatar avatar-tone-${index % 4}`}>{initials(c.cuidador_nombre || "CU")}</div>
+                  <div className="settlement-person">
+                    <strong>{c.cuidador_nombre || "Cuidador"}</strong>
+                    <span>{c.cuidador_correo || "Sin correo registrado"}</span>
+                  </div>
+                  <span className={`payout-pill ${c.pago_automatico ? "is-ready" : "is-pending"}`}>
+                    <i />
+                    {c.pago_automatico ? "Stripe Connect" : "Requiere Connect"}
+                  </span>
+                </div>
+                <div className="settlement-amounts">
+                  <div>
+                    <span>Por pagar</span>
+                    <strong>{formatMoney(c.acumulado_por_pagar || 0)}</strong>
+                  </div>
+                  <div>
+                    <span>Ya liquidado</span>
+                    <strong>{formatMoney(c.total_liquidado || 0)}</strong>
+                  </div>
+                </div>
+                <div className="settlement-footer">
+                  <span>{c.servicios_por_liquidar || 0} servicio(s) por liquidar</span>
+                  <button
+                    className="pay-action primary"
+                    disabled={!c.acumulado_por_pagar || c.acumulado_por_pagar <= 0}
+                    onClick={() => onLiquidarCuidador(c.cuidador_id, c.cuidador_nombre)}
+                  >
+                    <Icon name="wallet" size={14} /> {c.pago_automatico ? "Liquidar ahora" : "Registrar liquidación"}
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="payments-block">
+        <div className="payments-block-head">
+          <div>
+            <h3>Movimientos</h3>
+            <p>Cada cobro, comisión y transferencia con su estado en tiempo real.</p>
+          </div>
+          <span className="payments-block-count">{pagos.length}</span>
+        </div>
+
+        <div className="payments-filter-bar">
+          {PAYMENT_FILTERS.map((item) => (
+            <button
+              key={item.key}
+              className={`payments-chip ${filter === item.key ? "is-active" : ""}`}
+              onClick={() => setFilter(item.key)}
+            >
+              {item.label}
+              <b>{conteos[item.key] ?? 0}</b>
+            </button>
+          ))}
+        </div>
+
+        {pagos.length === 0 ? (
+          <div className="payments-empty">
+            <span><Icon name="card" size={22} /></span>
+            <strong>Sin movimientos con este filtro</strong>
+            <p>Prueba con otro estado o registra un nuevo servicio para verlo aquí.</p>
+          </div>
+        ) : (
+          <div className="payment-list">
+            {pagos.map((p) => {
+              const meta = paymentStatusMeta(p.estado_pago);
+              const metodo = p.metodo_pago
+                ? `${p.metodo_pago.marca || "Tarjeta"} •••• ${p.metodo_pago.ultimos_4 || "----"}`
+                : p.stripe_payment_intent_id
+                  ? "Tarjeta Stripe"
+                  : "Sin método registrado";
+              const puedeRegistrarPago = p.estado_pago !== "pagado" && p.estado_pago !== "liquidado" && p.estado_pago !== "cancelado";
+              return (
+                <article className="payment-row" key={p.servicio_id}>
+                  <div className="payment-row-main">
+                    <span className="payment-row-icon"><Icon name="card" size={18} /></span>
+                    <div className="payment-row-copy">
+                      <div className="payment-row-title">
+                        <strong>Servicio #{p.servicio_id}</strong>
+                        <span className={`pay-status tone-${meta.tone}`}>{meta.label}</span>
+                        {p.pago_automatico && p.estado_pago === "pagado" && <span className="pay-status tone-auto">Auto</span>}
+                      </div>
+                      <p>{p.familiar_nombre} · Paciente: {p.abuelo_nombre} · Cuidador: {p.cuidador_nombre}</p>
+                      <div className="payment-row-meta">
+                        <span><Icon name="card" size={12} /> {metodo}</span>
+                        <span><Icon name="clock" size={12} /> {paymentDateTime(p.creado_en)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="payment-row-amounts">
+                    <div><span>Total</span><strong>{formatMoney(p.total || 0)}</strong></div>
+                    <div><span>Comisión 5%</span><strong>{formatMoney(p.monto_plataforma || 0)}</strong></div>
+                    <div className="net"><span>Cuidador 95%</span><strong>{formatMoney(p.monto_cuidador || 0)}</strong></div>
+                  </div>
+
+                  <div className="payment-row-progress">
+                    <PaymentProgressBar estado={p.estado_pago} />
+                  </div>
+
+                  <div className="payment-row-actions">
+                    {puedeRegistrarPago && (
+                      <button
+                        className="pay-action primary"
+                        title="Registrar el pago recibido; después podrás liquidarlo"
+                        onClick={() => onChangeState(p.servicio_id, "pagado")}
+                      >
+                        <Icon name="check" size={14} /> Registrar pago
+                      </button>
+                    )}
+                    {p.estado_pago === "pagado" && (
+                      <button className="pay-action primary" onClick={() => onChangeState(p.servicio_id, "liquidado")}>
+                        <Icon name="wallet" size={14} /> Liquidar
+                      </button>
+                    )}
+                    {p.estado_pago !== "cancelado" && p.estado_pago !== "liquidado" && (
+                      <button className="pay-action ghost" onClick={() => onChangeState(p.servicio_id, "cancelado")}>
+                        Cancelar
+                      </button>
+                    )}
+                    {p.estado_pago === "liquidado" && (
+                      <span className="payment-row-done"><Icon name="check" size={14} /> Completado</span>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </section>
   );
 }
