@@ -1560,7 +1560,7 @@ function PaymentProgressBar({ estado }) {
   return (
     <div className="payment-bar-wrap">
       <div className="payment-bar-track">
-        <div className={payment-bar-fill state-} style={{ width: ${pct}% }} />
+        <div className={`payment-bar-fill state-${estado}`} style={{ width: `${pct}%` }} />
       </div>
       <div className="payment-bar-steps">
         {PAYMENT_STEPS.map((s, i) => (
