@@ -1565,6 +1565,14 @@ function paymentStatusMeta(estado) {
   return PAYMENT_STATUS_META[estado] || { label: estado || "Sin estado", tone: "neutral" };
 }
 
+function paymentDateLabel(value) {
+  if (!value) return "por confirmar";
+  const isoDate = /^\d{4}-\d{2}-\d{2}$/.test(String(value));
+  const date = isoDate ? new Date(`${value}T12:00:00`) : new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString("es-MX", { day: "numeric", month: "short" });
+}
+
 function paymentDateTime(value) {
   if (!value) return "Sin registro";
   const date = new Date(value);
@@ -1587,7 +1595,7 @@ function PaymentsPage({ data, loading, onRefresh, onSync, onChangeState, onLiqui
   const pagos = todosPagos.filter((p) => (filter === "todos" ? true : p.estado_pago === filter));
   const totales = data?.totales || {};
   const acumuladoCuidadores = data?.acumulado_cuidadores || [];
-  const proximoPago = data?.proximo_pago_fecha || "próximo martes";
+  const proximoPago = data?.proximo_pago_fecha || null;
   const automatizacion = data?.automatizacion;
   const autoActiva = Boolean(automatizacion?.activo && automatizacion?.stripe_configurado);
   const ultimoResultado = automatizacion?.ultimo_resultado || {};
@@ -1615,7 +1623,7 @@ function PaymentsPage({ data, loading, onRefresh, onSync, onChangeState, onLiqui
             </span>
             <span className="auto-pill is-soft">
               <Icon name="clock" size={12} />
-              Corte semanal: martes {proximoPago}
+              Corte semanal: martes {paymentDateLabel(proximoPago)}
             </span>
           </div>
         </div>
